@@ -808,102 +808,120 @@ def find_all_configs(path: str) -> Trie:
 
 
 def _get_config_data(file_path: str, sections: tuple[str, ...]) -> dict[str, object]:
-    settings: dict[str, object] = {}
-
     if file_path.endswith(".toml"):
-        with open(file_path, "rb") as bin_config_file:
-            config = tomllib.load(bin_config_file)
-        for section in sections:
-            config_section = config
-            for key in section.split("."):
-                config_section = config_section.get(key, {})
-            settings.update(config_section)
+        settings = _read_toml_config(file_path, sections)
     else:
-        with open(file_path, encoding="utf-8") as config_file:
-            if file_path.endswith(".editorconfig"):
-                line = "\n"
-                last_position = config_file.tell()
-                while line:
-                    line = config_file.readline()
-                    if "[" in line:
-                        config_file.seek(last_position)
-                        break
-                    last_position = config_file.tell()
-
-            config_parser = configparser.ConfigParser(strict=False)
-            config_parser.read_file(config_file)
-        for section in sections:
-            if section.startswith("*.{") and section.endswith("}"):
-                extension = section[len("*.{") : -1]
-                for config_key in config_parser:
-                    if (
-                        config_key.startswith("*.{")
-                        and config_key.endswith("}")
-                        and extension
-                        in (text.strip() for text in config_key[len("*.{") : -1].split(","))
-                    ):
-                        settings.update(config_parser.items(config_key))
-
-            elif config_parser.has_section(section):
-                settings.update(config_parser.items(section))
+        settings = _read_ini_config(file_path, sections)
 
     if settings:
         settings["source"] = file_path
-
         if file_path.endswith(".editorconfig"):
-            indent_style = str(settings.pop("indent_style", "")).strip()
-            indent_size = str(settings.pop("indent_size", "")).strip()
-            if indent_size == "tab":
-                indent_size = str(settings.pop("tab_width", "")).strip()
-
-            if indent_style == "space":
-                settings["indent"] = " " * ((indent_size and int(indent_size)) or 4)
-
-            elif indent_style == "tab":
-                settings["indent"] = "\t" * ((indent_size and int(indent_size)) or 1)
-
-            max_line_length = str(settings.pop("max_line_length", "")).strip()
-            if max_line_length and (max_line_length == "off" or max_line_length.isdigit()):
-                settings["line_length"] = (
-                    float("inf") if max_line_length == "off" else int(max_line_length)
-                )
-            settings = {
-                key: value
-                for key, value in settings.items()
-                if key in _DEFAULT_SETTINGS or key.startswith(KNOWN_PREFIX)
-            }
-
-        for key, value in settings.items():
-            existing_value_type = _get_str_to_type_converter(key)
-            if existing_value_type is tuple:
-                settings[key] = tuple(_as_list(value))
-            elif existing_value_type is frozenset:
-                settings[key] = frozenset(_as_list(settings.get(key)))
-            elif existing_value_type is bool:
-                # Only some configuration formats support native boolean values.
-                if not isinstance(value, bool):
-                    value = _as_bool(value)
-                settings[key] = value
-            elif key.startswith(KNOWN_PREFIX):
-                settings[key] = _abspaths(os.path.dirname(file_path), _as_list(value))
-            elif key == "force_grid_wrap":
-                try:
-                    result = existing_value_type(value)
-                except ValueError:  # backwards compatibility for true / false force grid wrap
-                    result = 0 if str(value).lower().strip() == "false" else 2
-                settings[key] = result
-            elif key == "comment_prefix":
-                settings[key] = str(value).strip("'").strip('"')
-            else:
-                settings[key] = existing_value_type(value)
+            settings = _convert_editorconfig_settings(settings)
+        _convert_setting_types(settings, file_path)
 
     return settings
 
 
+def _read_toml_config(file_path: str, sections: tuple[str, ...]) -> dict[str, object]:
+    # Reads the given sections from a TOML config file.
+    settings: dict[str, object] = {}
+    with open(file_path, "rb") as bin_config_file:
+        config = tomllib.load(bin_config_file)
+    for section in sections:
+        config_section = config
+        for key in section.split("."):
+            config_section = config_section.get(key, {})
+        settings.update(config_section)
+    return settings
+
+
+def _read_ini_config(file_path: str, sections: tuple[str, ...]) -> dict[str, object]:
+    # Reads the given sections from an INI style config file (setup.cfg, tox.ini, ...).
+    settings: dict[str, object] = {}
+    with open(file_path, encoding="utf-8") as config_file:
+        if file_path.endswith(".editorconfig"):
+            line = "\n"
+            last_position = config_file.tell()
+            while line:
+                line = config_file.readline()
+                if "[" in line:
+                    config_file.seek(last_position)
+                    break
+                last_position = config_file.tell()
+
+        config_parser = configparser.ConfigParser(strict=False)
+        config_parser.read_file(config_file)
+    for section in sections:
+        if section.startswith("*.{") and section.endswith("}"):
+            extension = section[len("*.{") : -1]
+            for config_key in config_parser:
+                if (
+                    config_key.startswith("*.{")
+                    and config_key.endswith("}")
+                    and extension
+                    in (text.strip() for text in config_key[len("*.{") : -1].split(","))
+                ):
+                    settings.update(config_parser.items(config_key))
+
+        elif config_parser.has_section(section):
+            settings.update(config_parser.items(section))
+    return settings
+
+
+def _convert_editorconfig_settings(settings: dict[str, object]) -> dict[str, object]:
+    # Turns .editorconfig settings into isort settings and drops the ones isort doesn't use.
+    indent_style = str(settings.pop("indent_style", "")).strip()
+    indent_size = str(settings.pop("indent_size", "")).strip()
+    if indent_size == "tab":
+        indent_size = str(settings.pop("tab_width", "")).strip()
+
+    if indent_style == "space":
+        settings["indent"] = " " * ((indent_size and int(indent_size)) or 4)
+
+    elif indent_style == "tab":
+        settings["indent"] = "\t" * ((indent_size and int(indent_size)) or 1)
+
+    max_line_length = str(settings.pop("max_line_length", "")).strip()
+    if max_line_length and (max_line_length == "off" or max_line_length.isdigit()):
+        settings["line_length"] = float("inf") if max_line_length == "off" else int(max_line_length)
+    return {
+        key: value
+        for key, value in settings.items()
+        if key in _DEFAULT_SETTINGS or key.startswith(KNOWN_PREFIX)
+    }
+
+
+def _convert_setting_types(settings: dict[str, object], file_path: str) -> None:
+    # Converts each setting value to the type isort expects for it.
+    for key, value in settings.items():
+        existing_value_type = _get_str_to_type_converter(key)
+        if existing_value_type is tuple:
+            settings[key] = tuple(_as_list(value))
+        elif existing_value_type is frozenset:
+            settings[key] = frozenset(_as_list(settings.get(key)))
+        elif existing_value_type is bool:
+            # Only some configuration formats support native boolean values.
+            if not isinstance(value, bool):
+                value = _as_bool(value)
+            settings[key] = value
+        elif key.startswith(KNOWN_PREFIX):
+            settings[key] = _abspaths(os.path.dirname(file_path), _as_list(value))
+        elif key == "force_grid_wrap":
+            try:
+                result = existing_value_type(value)
+            except ValueError:  # backwards compatibility for true / false force grid wrap
+                result = 0 if str(value).lower().strip() == "false" else 2
+            settings[key] = result
+        elif key == "comment_prefix":
+            settings[key] = str(value).strip("'").strip('"')
+        else:
+            settings[key] = existing_value_type(value)
+
+
 def _as_bool(value: object) -> bool:
-    """Given a string value that represents True or False, returns the Boolean equivalent.
-    Heavily inspired from distutils strtobool.
-    """
+    # Given a string value that represents True or False, returns the Boolean equivalent.
+    # Heavily inspired from distutils strtobool.
+    
     try:
         return _STR_BOOLEAN_MAPPING[str(value).lower()]
     except KeyError:
@@ -911,10 +929,9 @@ def _as_bool(value: object) -> bool:
 
 
 def entry_points(group: str) -> "EntryPoints":
-    """Call entry_point after lazy loading it.
+    # Call entry_point after lazy loading it.
 
-    TODO: The reason for lazy loading here are unknown.
-    """
+    
     from importlib.metadata import entry_points as ep  # noqa: PLC0415
 
     return ep(group=group)
