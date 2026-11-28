@@ -128,16 +128,20 @@ def _is_namespace_package(path: Path, src_extensions: frozenset[str]) -> bool:
     else:
         with init_file.open("rb") as open_init_file:
             file_start = open_init_file.read(4096)
-            if (
-                b"__import__('pkg_resources').declare_namespace(__name__)" not in file_start
-                and b'__import__("pkg_resources").declare_namespace(__name__)' not in file_start
-                and b"__path__ = __import__('pkgutil').extend_path(__path__, __name__)"
-                not in file_start
-                and b'__path__ = __import__("pkgutil").extend_path(__path__, __name__)'
-                not in file_start
-            ):
+            if not _declares_namespace(file_start):
                 return False
     return True
+
+
+def _declares_namespace(file_start: bytes) -> bool:
+    """Checks if the start of an __init__.py file declares an old style namespace package."""
+    namespace_declarations = (
+        b"__import__('pkg_resources').declare_namespace(__name__)",
+        b'__import__("pkg_resources").declare_namespace(__name__)',
+        b"__path__ = __import__('pkgutil').extend_path(__path__, __name__)",
+        b'__path__ = __import__("pkgutil").extend_path(__path__, __name__)',
+    )
+    return any(declaration in file_start for declaration in namespace_declarations)
 
 
 def _src_path_is_module(src_path: Path, module_name: str) -> bool:
