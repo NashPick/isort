@@ -137,7 +137,10 @@ def _scan_quotes(
     in_quote: str,
 ) -> str:
     """Return the active quote state after scanning a source line."""
-    if ((not stripped_line.startswith("#") or in_quote) and '"' in line) or "'" in line:
+    is_comment = stripped_line.startswith("#") and not in_quote
+    has_double_quote = '"' in line
+    has_single_quote = "'" in line
+    if (has_double_quote and not is_comment) or has_single_quote:
         char_index = 0
 
         while char_index < len(line):
